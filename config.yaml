@@ -1,0 +1,34 @@
+corpus:
+  version: "27.0"
+  root: data/tr            # folder that contains train.tsv, dev.tsv, test.tsv and clips/
+  pool_clips: 12000        # training clips the selectors can choose from
+  quality_clips: 2000      # dev clips used to train and test the quality scorers
+  dev_clips: 500           # dev clips used to choose lambda
+  test_clips: 2000
+  min_seconds: 1.0
+  max_seconds: 15.0
+  seed: 0
+
+output: results
+
+embedding:
+  model: microsoft/wavlm-base-plus-sv
+  batch_size: 16
+
+selection:
+  pilot_hours: 1.0
+  final_hours: 3.0
+  speaker_cap_minutes: 10
+  lambdas: [0.25, 0.5, 1.0]
+
+asr:
+  model: openai/whisper-tiny
+  batch_size: 16
+  accumulation: 1
+  learning_rate: 3.0e-5
+  warmup_steps: 50
+  pilot_steps: 400
+  final_steps: 1000
+  checkpoint_every: 250
+  seeds: [0, 1, 2]
+  test_snrs: [15, 5]       # babble noise levels in dB, fixed before any training
