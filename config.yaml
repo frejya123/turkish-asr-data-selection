@@ -1,5 +1,5 @@
 corpus:
-  version: "27.0"
+  version: "28.0"
   root: data/tr            # folder that contains train.tsv, dev.tsv, test.tsv and clips/
   pool_clips: 12000        # training clips the selectors can choose from
   quality_clips: 2000      # dev clips used to train and test the quality scorers
