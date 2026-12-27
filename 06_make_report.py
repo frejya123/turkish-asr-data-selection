@@ -12,7 +12,7 @@ import pandas as pd
 from src import features
 from src.audio import SAMPLE_RATE, add_noise, load_audio, white_noise
 from src.common import load_json, read_args, read_clips
-from src.metrics import count_errors, error_rate, paired_bootstrap
+from src.metrics import count_errors, error_rate, normalize, paired_bootstrap
 from src.runs import lambda_name, pilot_wer, run_path
 
 matplotlib.use("Agg")
@@ -114,25 +114,60 @@ for key, name in (("svm", "VotesSvm"), ("mlp", "VotesMlp")):
 
 # Subsets
 subsets = load("subsets_final.json")
+pool = read_clips(config, output, "pool") if audit else None
+
+
+def describe(name):
+    """Balance of speakers and length of the clips in one subset."""
+    chosen = pool.iloc[subsets[name]["rows"]]
+    share = chosen.groupby("speaker")["seconds"].sum() / chosen["seconds"].sum()
+    return {
+        "clips": len(chosen), "speakers": len(share),
+        "effective": 1 / (share**2).sum(),  # number of equal speakers with this balance
+        "seconds": chosen["seconds"].mean(),
+        "short": 100 * (chosen["seconds"] < 2.5).mean(),
+        "words": chosen["sentence"].str.split().str.len().mean(),
+        "quality": subsets[name]["summary"]["mean_quality"],
+    }
+
+
 rows = []
 for system, label in SYSTEMS.items():
     if subsets is None:
-        rows.append([label] + [DASH] * 6)
+        rows.append([label] + [DASH] * 7)
         continue
     names = [f"R{seed}" for seed in seeds] if system == "R" else [system]
-    mean = pd.DataFrame([subsets[name]["summary"] for name in names]).mean()
-    rows.append([label, f"{mean['clips']:,.0f}", f"{mean['hours']:.2f}",
-                 f"{mean['speakers']:.0f}", f"{100 * mean['top_speaker_share']:.1f}",
-                 f"{mean['words_per_clip']:.1f}", f"{mean['mean_quality']:.2f}"])
+    mean = pd.DataFrame([describe(name) for name in names]).mean()
+    rows.append([label, f"{mean['clips']:,.0f}", f"{mean['speakers']:.0f}",
+                 f"{mean['effective']:.1f}", f"{mean['seconds']:.2f}", f"{mean['short']:.0f}",
+                 f"{mean['words']:.1f}", f"{mean['quality']:.2f}"])
 write_table("subsets", rows)
 if subsets:
     numbers["RejectedHours"] = f"{subsets['H']['summary']['rejected_hours']:.1f}"
     numbers["SelectionTime"] = f"{subsets['H']['summary']['selection_seconds']:.0f}"
+    shared = set(subsets["Q"]["rows"]) & set(subsets["H"]["rows"])
+    numbers["OverlapQH"] = f"{100 * len(shared) / len(subsets['Q']['rows']):.0f}"
+    per_speaker = pool.groupby("speaker")["seconds"].sum().sort_values(ascending=False)
+    numbers["TopFourShare"] = f"{100 * per_speaker.head(4).sum() / per_speaker.sum():.0f}"
 else:
-    numbers["RejectedHours"] = numbers["SelectionTime"] = DASH
+    for name in ("RejectedHours", "SelectionTime", "OverlapQH", "TopFourShare"):
+        numbers[name] = DASH
 
 # Recognition results
-errors, minutes = {}, []
+errors, loops, minutes = {}, {}, []
+
+
+def loop_share(references, texts):
+    """Percentage of transcripts that are far too long, usually from repeated words.
+
+    A transcript counts if it has more than twice the words of the reference and
+    more than five extra words.
+    """
+    expected = np.array([len(normalize(text).split()) for text in references])
+    found = np.array([len(normalize(text).split()) for text in texts])
+    return 100 * np.mean(found > np.maximum(2 * expected, expected + 5))
+
+
 if audit:
     test = read_clips(config, output, "test")
     for system in ["pretrained", *SYSTEMS]:
@@ -144,6 +179,8 @@ if audit:
             if system != "pretrained":
                 minutes.append(run["minutes"])
             for condition in conditions:
+                loops.setdefault((system, condition), []).append(
+                    loop_share(test["sentence"], run["texts"][condition]))
                 for unit in ("word", "char"):
                     errors.setdefault((system, condition, unit), []).append(
                         count_errors(test["sentence"], run["texts"][condition], unit))
@@ -168,26 +205,49 @@ write_table("asr", [
 ])
 
 
-def compare(first, second, condition, by_speaker=False):
+def capped(run):
+    """Count at most one error per reference word, so that loops weigh less."""
+    counted, lengths = run
+    return np.minimum(counted, lengths), lengths
+
+
+write_table("loops", [
+    [label] + [mean_and_spread(loops.get((system, condition), [])) for condition in conditions[1:]]
+    + [mean_and_spread([error_rate(*capped(run))
+                        for run in errors.get((system, condition, "word"), [])])
+       for condition in conditions]
+    for system, label in {"pretrained": "No fine-tuning", **SYSTEMS}.items()
+])
+
+
+def compare(first, second, condition, by_speaker=False, cap=False):
     """WER(first) - WER(second); errors are averaged over seeds first."""
     a, b = (errors.get((system, condition, "word")) for system in (first, second))
     if not a or not b:
         return None
+    if cap:
+        a, b = [capped(run) for run in a], [capped(run) for run in b]
     groups = test["speaker"].to_numpy() if by_speaker else None
     return paired_bootstrap(np.mean([run[0] for run in a], axis=0),
                             np.mean([run[0] for run in b], axis=0), a[0][1], groups)
 
 
+# The first four pairs were planned. R - D was added after seeing the results.
 write_table("differences", [
     [f"{first} $-$ {second}", label, interval(compare(first, second, condition)),
-     interval(compare(first, second, condition, by_speaker=True))]
-    for first, second in (("Q", "H"), ("R", "H"), ("D", "H"), ("C", "Q"))
+     interval(compare(first, second, condition, by_speaker=True)),
+     interval(compare(first, second, condition, by_speaker=True, cap=True))]
+    for first, second in (("Q", "H"), ("R", "H"), ("C", "Q"), ("D", "H"), ("R", "D"))
     for condition, label in zip(conditions, ["Clean"] + [f"{snr} dB" for snr in asr["test_snrs"]])
 ])
 for condition, name in zip(conditions, ("Clean", "High", "Low")):
     result = compare("Q", "H", condition, by_speaker=True)
     numbers[f"Htwo{name}"] = interval(result)
     numbers[f"Htwo{name}Verdict"] = verdict(result)
+    numbers[f"Htwo{name}Capped"] = interval(compare("Q", "H", condition, True, cap=True))
+gaps = [q - h for q, h in zip(rates("Q", conditions[-1], "word"),
+                              rates("H", conditions[-1], "word"))]
+numbers["HtwoLowSeeds"] = ", ".join(f"{gap:+.1f}" for gap in gaps).replace("-", "$-$") or DASH
 numbers["RunMinutes"] = f"{np.mean(minutes):.0f}" if minutes else DASH
 numbers["RunCount"] = str(len(minutes)) if minutes else DASH
 
@@ -257,7 +317,7 @@ def draw_wer():
     figure.savefig(report / "tables" / "wer.pdf", bbox_inches="tight")
 
 
-if audit:
+if audit and (Path(config["corpus"]["root"]) / "clips").exists():
     draw_lpc_example()
 if all(rates(system, condition, "word") for system in SYSTEMS for condition in conditions):
     draw_wer()

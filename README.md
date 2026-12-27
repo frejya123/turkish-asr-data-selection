@@ -45,6 +45,25 @@ corpus do not allow sharing the audio, so it is not part of this repository.
 If training stops, run the same command again. Finished runs are skipped and an
 unfinished one continues from its last checkpoint.
 
+Results are written to `results/`, and the tables and figures of the paper to
+`report/tables/`. Neither folder is part of this repository.
+
+## Results
+
+Word error rate on 2,000 test clips, mean of three seeds (%). Lower is better.
+
+| System | Clean | Babble 15 dB | Babble 5 dB |
+|---|---|---|---|
+| No fine-tuning | 67.4 | 74.1 | 138.4 |
+| R: random | 49.9 | 71.1 | 145.1 |
+| C: SVM quality | 49.1 | 75.9 | 168.0 |
+| Q: MLP quality | 50.0 | 72.7 | 181.9 |
+| D: diversity | 51.4 | 65.5 | 111.8 |
+| H: hybrid | 50.7 | 71.6 | 169.7 |
+
+The hybrid rule is not reliably better than quality alone. Values above 100% come
+from transcripts in which the model repeats the same words.
+
 ## Files
 
 | File | Content |
@@ -56,7 +75,6 @@ unfinished one continues from its last checkpoint.
 | `src/selection.py` | the greedy selection rule |
 | `src/asr.py` | fine-tuning and decoding |
 | `src/metrics.py` | Turkish text normalization, WER, CER, bootstrap |
-| `results/` | clip list, subsets, transcripts and scores |
-| `report/main.tex` | the paper; its numbers come from `06_make_report.py` |
+| `06_make_report.py` | tables, numbers and figures of the paper |
 
 `python -m pytest` runs the unit tests.
